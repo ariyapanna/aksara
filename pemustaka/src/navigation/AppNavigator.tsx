@@ -1,4 +1,8 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import HomeScreen from "../screens/HomeScreen";
+import PengembalianScreen from "../screens/PengembalianScreen";
+import PeminjamanScreen from "../screens/PeminjamanScreen";
+import PencarianScreen from "../screens/PencarianScreen";
 
 export const RootStack = createNativeStackNavigator({
     screenOptions: {
@@ -6,7 +10,10 @@ export const RootStack = createNativeStackNavigator({
     },
 
     screens: {
-        
+        Home: HomeScreen,
+        Peminjaman: PeminjamanScreen,
+        Pengembalian: PengembalianScreen,
+        Pencarian: PencarianScreen
     }
 });
 
