@@ -1,0 +1,5 @@
+# Pasang di dalam virtual environment: pip install -r requirements.txt
+requests
+mfrc522
+RPi.GPIO
+opencv-python-headless

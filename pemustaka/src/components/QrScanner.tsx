@@ -19,6 +19,11 @@ const SIZE = 260;
 // Balik ke '90deg' kalau arahnya malah kebalik setelah ini.
 const PREVIEW_ROTATION = '-90deg';
 
+// Setelah scan gagal, scanner dipasang ulang sementara QR masih di depan kamera;
+// tanpa jeda ini kode yang sama langsung dikirim lagi tanpa henti.
+const RESCAN_COOLDOWN_MS = 3000;
+let lastScan = { value: '', at: 0 };
+
 type QrScannerProps = {
   active?: boolean;
   onScanned: (value: string) => void;
@@ -42,7 +47,10 @@ export default function QrScanner({ active = true, onScanned }: QrScannerProps) 
       if (hasScannedRef.current) return;
       const value = codes.find(code => code.value)?.value;
       if (value) {
-        console.log(value);
+        const now = Date.now();
+        if (value === lastScan.value && now - lastScan.at < RESCAN_COOLDOWN_MS) return;
+
+        lastScan = { value, at: now };
         hasScannedRef.current = true;
         onScanned(value);
       }

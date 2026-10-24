@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -11,151 +11,147 @@ import AppBar from "../components/AppBar";
 import Ripple from "../components/Ripple";
 import BookCard from "../components/BookCard";
 import ConfirmModal from "../components/ConfirmModal";
-import IdentityScanModal, { IdentityMethod, IdentitySubStep } from "../components/IdentityScanModal";
+import IdentityScanModal from "../components/IdentityScanModal";
 import OtpInput from "../components/OtpInput";
+import TransactionProcessingModal, { ProcessingStage } from "../components/TransactionProcessingModal";
 import { IconButton } from "../components/IconButton";
-import { Book } from "../types/book";
-import { Member } from "../types/member";
-import {
-  LoanTransaction,
-  createLoanTransaction,
-  findMemberByIdentity,
-  sendOtp,
-  verifyOtp,
-} from "../services/mockLibraryService";
+import { rfidBookToBook, useRfidBooks } from "../hooks/useRfidBooks";
+import { errorMessageOf } from "../services/apiClient";
+import { createLoan, lookupStudent, requestCapture } from "../services/libraryService";
+import { sendOtp, verifyOtp } from "../services/otpService";
+import { LoanResult, LoanStatus } from "../types/loan";
+import { Student } from "../types/student";
+import { SYSTEM_ERROR_MESSAGE, formatDate, maskEmail } from "../utils/format";
 
-type Step = "book" | "otp" | "success";
-
-// TODO: ganti dengan hasil scan dari device RFID sesungguhnya (BLE/WebSocket listener)
-const MOCK_DETECTED_BOOKS: Book[] = [
-  {
-    rfidTag: "E280-1160-6000-0209-1234-5678",
-    isbn: "978-602-03-3406-4",
-    title: "Laskar Pelangi",
-    author: "Andrea Hirata",
-  },
-  {
-    rfidTag: "E280-1160-6000-0209-8765-4321",
-    isbn: "978-979-22-3949-3",
-    title: "Bumi Manusia",
-    author: "Pramoedya Ananta Toer",
-  },
-];
-
-// TODO: ganti dengan kode hasil scan KTM (RFID/NFC) sesungguhnya
-const MOCK_IDENTITY_CODE = "2201234567";
+// identity: scan QR dulu → blocked: kuota habis → book: letakkan buku → otp → success
+type Step = "identity" | "blocked" | "book" | "otp" | "success";
 
 export default function PeminjamanScreen() {
   const navigation = useNavigation();
+  const { books: rfidBooks } = useRfidBooks();
 
-  const [step, setStep] = useState<Step>("book");
-  const [detectedBooks, setDetectedBooks] = useState<Book[]>([]);
+  const [step, setStep] = useState<Step>("identity");
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [processingStage, setProcessingStage] = useState<ProcessingStage | null>(null);
 
-  const [showIdentityModal, setShowIdentityModal] = useState(false);
-  const [identitySubStep, setIdentitySubStep] = useState<IdentitySubStep>("select");
-  const [member, setMember] = useState<Member | null>(null);
+  const [student, setStudent] = useState<Student | null>(null);
+  const [loanStatus, setLoanStatus] = useState<LoanStatus | null>(null);
   const [otpValue, setOtpValue] = useState("");
-  const [transaction, setTransaction] = useState<LoanTransaction | null>(null);
+  const [transaction, setTransaction] = useState<LoanResult | null>(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const hasDetectedBooks = detectedBooks.length > 0;
+  const detectedBooks = useMemo(() => rfidBooks.map(rfidBookToBook), [rfidBooks]);
+  const borrowedBooks = detectedBooks.filter(book => book.isBorrowed);
+  const availableBooks = detectedBooks.filter(book => !book.isBorrowed);
 
-  const resetFlow = () => {
-    setStep("book");
-    setDetectedBooks([]);
-    setShowIdentityModal(false);
-    setIdentitySubStep("select");
-    setMember(null);
-    setOtpValue("");
-    setTransaction(null);
+  const quota = loanStatus?.remainingQuota ?? 0;
+  const overQuota = availableBooks.length > quota;
+  const canContinue = availableBooks.length > 0 && !overQuota && borrowedBooks.length === 0;
+
+  const warning =
+    borrowedBooks.length > 0
+      ? `Buku "${borrowedBooks[0].title}" sedang dipinjam. Angkat dari area pembaca.`
+      : overQuota
+        ? `Sisa kuota ${quota} buku. Angkat ${availableBooks.length - quota} buku dari area pembaca.`
+        : null;
+
+  // Cek mahasiswa sekaligus buku yang masih dipinjam dan sisa kuota.
+  const resolveIdentity = async (nim: string) => {
+    setIsProcessing(true);
     setErrorMessage(null);
+
+    try {
+      const result = await lookupStudent(nim);
+
+      setStudent(result.student);
+      setLoanStatus(result.loanStatus);
+      setStep(result.loanStatus.canBorrow ? "book" : "blocked");
+    } catch (error) {
+      setErrorMessage(errorMessageOf(error));
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
-  const handleBooksDetected = (books: Book[]) => {
-    setDetectedBooks(books);
-  };
+  const handleConfirmLoan = async () => {
+    if (!student) return;
 
-  const handleConfirmLoan = () => {
     setShowConfirmModal(false);
     setErrorMessage(null);
-    setIdentitySubStep("select");
-    setShowIdentityModal(true);
-  };
-
-  const handleSelectIdentityMethod = (method: IdentityMethod) => {
-    setErrorMessage(null);
-    setIdentitySubStep(method);
-  };
-
-  const handleBackToMethodSelect = () => {
-    setErrorMessage(null);
-    setIdentitySubStep("select");
-  };
-
-  const resolveIdentity = async (code: string) => {
+    setOtpValue("");
     setIsProcessing(true);
-    setErrorMessage(null);
 
-    const foundMember = await findMemberByIdentity(code);
-
-    if (!foundMember) {
-      setErrorMessage("Data anggota tidak ditemukan. Coba scan ulang.");
+    try {
+      await sendOtp(student.nim);
+      setStep("otp");
+    } finally {
       setIsProcessing(false);
-      return;
     }
-
-    setMember(foundMember);
-    await sendOtp(foundMember.id);
-    setIsProcessing(false);
-    setShowIdentityModal(false);
-    setStep("otp");
   };
-
-  const handleSimulateIdentityScan = () => resolveIdentity(MOCK_IDENTITY_CODE);
-
-  const handleQrScanned = (value: string) => resolveIdentity(value);
 
   const handleVerifyOtp = async () => {
-    if (!member) return;
+    if (!student) return;
 
     setIsProcessing(true);
     setErrorMessage(null);
 
-    const isValid = await verifyOtp(member.id, otpValue);
+    const isValid = await verifyOtp(student.nim, otpValue);
+    setIsProcessing(false);
 
     if (!isValid) {
       setErrorMessage("Kode OTP salah. Silakan coba lagi.");
-      setIsProcessing(false);
       return;
     }
 
-    const createdTransaction = await createLoanTransaction(member.id, detectedBooks);
-    setTransaction(createdTransaction);
-    setIsProcessing(false);
-    setStep("success");
+    runLoan();
   };
 
   const handleResendOtp = async () => {
-    if (!member) return;
+    if (!student) return;
     setIsProcessing(true);
-    await sendOtp(member.id);
+    await sendOtp(student.nim);
     setIsProcessing(false);
   };
 
-  const handleBackToIdentity = () => {
+  const handleBackToBooks = () => {
     setOtpValue("");
     setErrorMessage(null);
-    setIdentitySubStep("select");
-    setShowIdentityModal(true);
     setStep("book");
   };
 
-  const handleFinish = () => {
-    resetFlow();
-    navigation.navigate("Home");
+  // Foto diambil otomatis oleh kamera Pi, lalu transaksi langsung dicatat.
+  const runLoan = async () => {
+    if (!student) return;
+
+    setErrorMessage(null);
+    setProcessingStage("capturing");
+
+    try {
+      const { photoPath } = await requestCapture();
+
+      setProcessingStage("saving");
+      const result = await createLoan(
+        student.nim,
+        availableBooks.map(book => book.rfidTag),
+        photoPath,
+      );
+
+      setTransaction(result);
+      setProcessingStage(null);
+      setStep("success");
+    } catch (error) {
+      console.error('Transaksi gagal:', error);
+      setErrorMessage(SYSTEM_ERROR_MESSAGE);
+    }
+  };
+
+  const handleCancelProcessing = () => {
+    setProcessingStage(null);
+    setErrorMessage(null);
+    setOtpValue("");
+    setStep("book");
   };
 
   return (
@@ -166,28 +162,69 @@ export default function PeminjamanScreen() {
       >
         <AppBar title="Peminjaman" />
 
-        {step === "book" && (
+        {step === "blocked" && student && loanStatus && (
+          <View style={[styles.scanBox, styles.scanBoxCentered]}>
+            <Ionicons name="alert-circle" size={56} color="#D14343" />
+            <Text variant="subheading">Batas Peminjaman Tercapai</Text>
+            <Text variant="bodySmall" style={styles.centerText}>
+              {student.name} masih meminjam {loanStatus.activeCount} dari maksimal{" "}
+              {loanStatus.maxLoans} buku. Kembalikan buku terlebih dahulu.
+            </Text>
+
+            <View style={styles.actionRow}>
+              <IconButton
+                name="home"
+                label="Selesai"
+                labelPosition="left"
+                color={colors.primary}
+                backgroundColor={colors.primaryLight}
+                onPress={() => navigation.navigate("Home")}
+              />
+              <IconButton
+                name="return-down-back"
+                label="Ke Pengembalian"
+                labelPosition="left"
+                color={colors.surface}
+                backgroundColor={colors.primary}
+                onPress={() => navigation.navigate("Pengembalian")}
+              />
+            </View>
+          </View>
+        )}
+
+        {step === "book" && student && (
           <>
-            <View style={[styles.scanBox, !hasDetectedBooks && styles.scanBoxCentered]}>
-              {hasDetectedBooks ? (
+            <View style={[styles.scanBox, detectedBooks.length === 0 && styles.scanBoxCentered]}>
+              {detectedBooks.length > 0 ? (
                 <ScrollView
                   contentContainerStyle={styles.bookList}
                   showsVerticalScrollIndicator={false}
                 >
-                  {detectedBooks.map((book) => (
-                    <BookCard key={book.rfidTag} book={book} />
+                  <Text variant="caption" style={styles.quotaText}>
+                    {student.name} · Sisa kuota peminjaman: {quota} buku
+                  </Text>
+
+                  {detectedBooks.map(book => (
+                    <View key={book.rfidTag} style={book.isBorrowed && styles.borrowedBook}>
+                      <BookCard book={book} />
+                    </View>
                   ))}
                 </ScrollView>
               ) : (
                 <>
-                  <Pressable onPress={() => handleBooksDetected(MOCK_DETECTED_BOOKS)}>
-                    <Ripple />
-                  </Pressable>
+                  <Ripple />
                   <Text variant="subheading">Menunggu buku...</Text>
                   <Text variant="bodySmall">Letakan buku pada area pembaca RFID</Text>
+                  <Text variant="caption" style={styles.quotaText}>
+                    {student.name} · Sisa kuota peminjaman: {quota} buku
+                  </Text>
                 </>
               )}
             </View>
+
+            {(warning || errorMessage) && (
+              <Text variant="bodySmall" style={styles.errorText}>{warning ?? errorMessage}</Text>
+            )}
 
             <View style={styles.footerRow}>
               <IconButton
@@ -196,28 +233,28 @@ export default function PeminjamanScreen() {
                 labelPosition="left"
                 color={colors.surface}
                 backgroundColor={colors.primary}
-                disabled={!hasDetectedBooks}
+                disabled={!canContinue || isProcessing}
                 onPress={() => setShowConfirmModal(true)}
               />
             </View>
           </>
         )}
 
-        {step === "otp" && member && (
+        {step === "otp" && student && (
           <View style={[styles.scanBox, styles.otpLayout]}>
             <View style={styles.otpInfoColumn}>
               <Ionicons name="mail-unread-outline" size={40} color={colors.primary} />
 
               <Text variant="subheading">Masukkan Kode OTP</Text>
               <Text variant="bodySmall" style={styles.otpDescription}>
-                Halo {member.name}, kode verifikasi telah dikirim ke {member.maskedContact}
+                Halo {student.name}, kode verifikasi telah dikirim ke {maskEmail(student.email)}
               </Text>
             </View>
 
             <View style={styles.otpActionColumn}>
               <OtpInput value={otpValue} onChange={setOtpValue} hasError={!!errorMessage} />
 
-              {errorMessage && (
+              {errorMessage && !processingStage && (
                 <Text variant="bodySmall" style={styles.errorText}>{errorMessage}</Text>
               )}
 
@@ -236,7 +273,7 @@ export default function PeminjamanScreen() {
                   <Text variant="label" style={styles.linkText}>Kirim ulang kode</Text>
                 </Pressable>
 
-                <Pressable onPress={handleBackToIdentity}>
+                <Pressable onPress={handleBackToBooks}>
                   <Text variant="label" style={styles.linkText}>Kembali</Text>
                 </Pressable>
               </View>
@@ -244,7 +281,7 @@ export default function PeminjamanScreen() {
           </View>
         )}
 
-        {step === "success" && transaction && member && (
+        {step === "success" && transaction && student && (
           <View style={[styles.scanBox, styles.scanBoxCentered]}>
             <View style={styles.successIcon}>
               <Ionicons name="checkmark" size={40} color={colors.surface} />
@@ -252,10 +289,13 @@ export default function PeminjamanScreen() {
 
             <Text variant="subheading">Peminjaman Berhasil</Text>
             <Text variant="bodySmall">
-              {transaction.books.length} buku dipinjam atas nama {member.name}
+              {transaction.books.length} buku dipinjam atas nama {student.name}
+            </Text>
+            <Text variant="bodySmall">
+              Harap dikembalikan sebelum {formatDate(transaction.dueAt)}
             </Text>
             <Text variant="caption" style={styles.transactionId}>
-              ID Transaksi: {transaction.id}
+              ID Transaksi: {transaction.loanId}
             </Text>
 
             <IconButton
@@ -264,7 +304,7 @@ export default function PeminjamanScreen() {
               labelPosition="left"
               color={colors.surface}
               backgroundColor={colors.primary}
-              onPress={handleFinish}
+              onPress={() => navigation.navigate("Home")}
             />
           </View>
         )}
@@ -273,14 +313,14 @@ export default function PeminjamanScreen() {
       <ConfirmModal
         visible={showConfirmModal}
         title="Konfirmasi Peminjaman"
-        description={`Kamu akan meminjam ${detectedBooks.length} buku berikut:`}
+        description={`Kamu akan meminjam ${availableBooks.length} buku berikut:`}
         confirmLabel="Konfirmasi"
         cancelLabel="Batal"
         onConfirm={handleConfirmLoan}
         onCancel={() => setShowConfirmModal(false)}
       >
         <View style={styles.confirmBookList}>
-          {detectedBooks.map((book) => (
+          {availableBooks.map(book => (
             <Text key={book.rfidTag} variant="bodySmall" numberOfLines={1}>
               • {book.title}
             </Text>
@@ -289,15 +329,17 @@ export default function PeminjamanScreen() {
       </ConfirmModal>
 
       <IdentityScanModal
-        visible={showIdentityModal}
-        subStep={identitySubStep}
+        visible={step === "identity"}
         isProcessing={isProcessing}
         errorMessage={errorMessage}
-        onSelectMethod={handleSelectIdentityMethod}
-        onBackToSelect={handleBackToMethodSelect}
-        onClose={() => setShowIdentityModal(false)}
-        onSimulateKtmScan={handleSimulateIdentityScan}
-        onQrScanned={handleQrScanned}
+        onClose={() => navigation.goBack()}
+        onQrScanned={resolveIdentity}
+      />
+
+      <TransactionProcessingModal
+        stage={processingStage}
+        errorMessage={errorMessage}
+        onClose={handleCancelProcessing}
       />
     </SafeAreaView>
   );
@@ -331,6 +373,25 @@ const styles = StyleSheet.create({
 
   bookList: {
     gap: spacing.sm,
+  },
+
+  borrowedBook: {
+    opacity: 0.5,
+  },
+
+  quotaText: {
+    color: colors.textSecondary,
+  },
+
+  centerText: {
+    textAlign: 'center',
+    maxWidth: 420,
+  },
+
+  actionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.md,
   },
 
   footerRow: {
