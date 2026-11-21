@@ -3,12 +3,19 @@ import { optionalString, requireString, requireStringArray } from '../../shared/
 import { loansService } from './loans.services';
 
 class LoansController {
-  // POST /loans  { nim, uids: string[], photoPath?: string }
+  // POST /loans  { nim, uids: string[], photoPath?: string, otpToken?: string }
   borrow = async (req: Request, res: Response): Promise<void> => {
     const nim = requireString(req.body?.nim, 'nim');
     const uids = requireStringArray(req.body?.uids, 'uids');
 
-    res.status(201).json(await loansService.borrow(nim, uids, optionalString(req.body?.photoPath, 'photoPath')));
+    res.status(201).json(
+      await loansService.borrow(
+        nim,
+        uids,
+        optionalString(req.body?.photoPath, 'photoPath'),
+        optionalString(req.body?.otpToken, 'otpToken'),
+      ),
+    );
   };
 
   // POST /returns/check  { nim, loanItemIds: string[], photoPath?: string }

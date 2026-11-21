@@ -32,8 +32,9 @@ export function createLoan(
   nim: string,
   uids: string[],
   photoPath?: string,
+  otpToken?: string,
 ): Promise<LoanResult> {
-  return postJson<LoanResult>('/loans', { nim, uids, photoPath });
+  return postJson<LoanResult>('/loans', { nim, uids, photoPath, otpToken });
 }
 
 export function createReturn(

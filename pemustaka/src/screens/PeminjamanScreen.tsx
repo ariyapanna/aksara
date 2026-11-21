@@ -16,7 +16,7 @@ import OtpInput from "../components/OtpInput";
 import TransactionProcessingModal, { ProcessingStage } from "../components/TransactionProcessingModal";
 import { IconButton } from "../components/IconButton";
 import { rfidBookToBook, useRfidBooks } from "../hooks/useRfidBooks";
-import { errorMessageOf, transactionErrorMessage } from "../services/apiClient";
+import { ApiError, errorMessageOf, transactionErrorMessage } from "../services/apiClient";
 import { createLoan, lookupStudent, requestCapture } from "../services/libraryService";
 import { sendOtp, verifyOtp } from "../services/otpService";
 import { LoanResult, LoanStatus } from "../types/loan";
@@ -37,6 +37,9 @@ export default function PeminjamanScreen() {
   const [student, setStudent] = useState<Student | null>(null);
   const [loanStatus, setLoanStatus] = useState<LoanStatus | null>(null);
   const [otpValue, setOtpValue] = useState("");
+  // Bukti OTP benar dari backend (sekali pakai, berlaku 10 menit). Disimpan agar transaksi yang
+  // gagal karena hal lain (mis. buku tidak cocok) bisa diulang tanpa meminta OTP baru.
+  const [otpToken, setOtpToken] = useState<string | null>(null);
   const [transaction, setTransaction] = useState<LoanResult | null>(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -81,11 +84,19 @@ export default function PeminjamanScreen() {
     setShowConfirmModal(false);
     setErrorMessage(null);
     setOtpValue("");
+
+    if (otpToken) {
+      runLoan(otpToken);
+      return;
+    }
+
     setIsProcessing(true);
 
     try {
       await sendOtp(student.nim);
       setStep("otp");
+    } catch (error) {
+      setErrorMessage(errorMessageOf(error));
     } finally {
       setIsProcessing(false);
     }
@@ -97,22 +108,32 @@ export default function PeminjamanScreen() {
     setIsProcessing(true);
     setErrorMessage(null);
 
-    const isValid = await verifyOtp(student.nim, otpValue);
-    setIsProcessing(false);
-
-    if (!isValid) {
-      setErrorMessage("Kode OTP salah. Silakan coba lagi.");
-      return;
+    try {
+      const token = await verifyOtp(student.nim, otpValue);
+      setOtpToken(token);
+      setIsProcessing(false);
+      runLoan(token);
+    } catch (error) {
+      // Pesan server menjelaskan sebabnya (salah, sisa percobaan, kedaluwarsa, dst.).
+      setErrorMessage(errorMessageOf(error));
+      setIsProcessing(false);
     }
-
-    runLoan();
   };
 
   const handleResendOtp = async () => {
     if (!student) return;
+
     setIsProcessing(true);
-    await sendOtp(student.nim);
-    setIsProcessing(false);
+    setErrorMessage(null);
+
+    try {
+      await sendOtp(student.nim);
+      setOtpValue("");
+    } catch (error) {
+      setErrorMessage(errorMessageOf(error));
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const handleBackToBooks = () => {
@@ -122,7 +143,7 @@ export default function PeminjamanScreen() {
   };
 
   // Foto diambil otomatis oleh kamera Pi, lalu transaksi langsung dicatat.
-  const runLoan = async () => {
+  const runLoan = async (token: string) => {
     if (!student) return;
 
     setErrorMessage(null);
@@ -136,13 +157,21 @@ export default function PeminjamanScreen() {
         student.nim,
         availableBooks.map(book => book.rfidTag),
         photoPath,
+        token,
       );
 
+      setOtpToken(null);
       setTransaction(result);
       setProcessingStage(null);
       setStep("success");
     } catch (error) {
       console.error('Transaksi gagal:', error);
+
+      // Token hangus/kedaluwarsa: OTP harus diulang pada percobaan berikutnya.
+      if (error instanceof ApiError && ['OTP_TOKEN_INVALID', 'OTP_REQUIRED'].includes(error.code)) {
+        setOtpToken(null);
+      }
+
       setErrorMessage(transactionErrorMessage(error));
     }
   };

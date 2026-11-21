@@ -15,6 +15,19 @@ export const env = {
     .split(',')
     .map(name => name.trim())
     .filter(Boolean),
+  // OTP email untuk peminjaman. 'enforce' = POST /loans wajib menyertakan otpToken hasil
+  // POST /otp/verify; 'off' = tidak diwajibkan (mis. untuk uji lewat Postman).
+  otpMode: (process.env.OTP_MODE ?? 'enforce') === 'off' ? ('off' as const) : ('enforce' as const),
+  // Server SMTP untuk mengirim email. Kosongkan SMTP_HOST untuk development: isi email
+  // (termasuk kode OTP) hanya dicetak di log backend, tidak dikirim ke mana pun.
+  smtpHost: process.env.SMTP_HOST ?? '',
+  smtpPort: Number(process.env.SMTP_PORT ?? 587),
+  // Port 465 memakai TLS langsung; port lain (587) memakai STARTTLS.
+  smtpSecure: (process.env.SMTP_SECURE ?? '') === 'true' || Number(process.env.SMTP_PORT ?? 587) === 465,
+  smtpUser: process.env.SMTP_USER ?? '',
+  smtpPass: process.env.SMTP_PASS ?? '',
+  // Alamat pengirim; harus alamat/domain yang sudah diverifikasi di penyedia SMTP.
+  mailFrom: process.env.MAIL_FROM ?? 'Aksara Library <no-reply@localhost>',
   // Cache gambar sampul yang diunduh dari cover_image_url (tidak disajikan ke publik).
   coverCacheDir: process.env.COVER_CACHE_DIR ?? 'cache/covers',
   // Chatbot pencarian buku. Kosongkan untuk menonaktifkan.

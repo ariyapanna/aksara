@@ -2,6 +2,7 @@ import { MAX_ACTIVE_LOANS } from '../../config/constants';
 import { env } from '../../config/env';
 import { withTransaction } from '../../infrastructure/database/postgres';
 import { eventBus } from '../../infrastructure/events/eventBus';
+import { otpService } from '../otp/otp.services';
 import { AppError } from '../../shared/exceptions/AppError';
 import { photosService } from '../photos/photos.services';
 import { studentsRepository } from '../students/students.repository';
@@ -63,7 +64,16 @@ class LoansService {
     nim: string,
     rawUids: string[],
     photoPath?: string,
+    otpToken?: string,
   ): Promise<LoanResult> {
+    // Bukti OTP dicek paling awal karena murah; token baru dipakai habis di transaksi di bawah.
+    if (env.otpMode === 'enforce' && !otpToken) {
+      throw new AppError('Verifikasi OTP email wajib dilakukan sebelum meminjam', {
+        statusCode: 401,
+        code: 'OTP_REQUIRED',
+      });
+    }
+
     if (photoPath) await photosService.assertExists(photoPath);
     await this.assertEvidencePhoto(photoPath);
 
@@ -107,6 +117,10 @@ class LoansService {
           statusCode: 404,
           code: 'STUDENT_NOT_FOUND',
         });
+      }
+
+      if (env.otpMode === 'enforce' && otpToken) {
+        await otpService.consumeToken(otpToken, student.id, db);
       }
 
       const books = await loansRepository.lockBooksByUid(uids, db);

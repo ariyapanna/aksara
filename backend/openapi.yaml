@@ -21,6 +21,8 @@ tags:
   - name: Chatbot
     description: Pencarian buku dan tanya-jawab (Gemini + pgvector)
   - name: Students
+  - name: OTP
+    description: Verifikasi email mahasiswa sebelum meminjam
   - name: Loans
     description: Peminjaman dan pengembalian
   - name: RFID
@@ -362,6 +364,11 @@ paths:
                   minItems: 1
                   maxItems: 50
                   items: { type: string, description: UID tag RFID }
+                otpToken:
+                  type: string
+                  description: |
+                    Bukti verifikasi OTP dari `POST /otp/verify` (sekali pakai, berlaku 10 menit).
+                    Wajib bila `OTP_MODE=enforce` (default); tidak hangus bila peminjaman ditolak.
                 photoPath:
                   type: string
                   description: |
@@ -375,6 +382,11 @@ paths:
               schema: { $ref: '#/components/schemas/LoanResult' }
         '400':
           description: "`VALIDATION_ERROR`, `INVALID_PHOTO`, `PHOTO_REQUIRED` atau `PHOTO_NOT_FROM_CAMERA`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: "`OTP_REQUIRED` (otpToken tidak dikirim) atau `OTP_TOKEN_INVALID` (salah, kedaluwarsa, atau sudah dipakai)"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -398,6 +410,89 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '503':
           description: "`VISION_UNAVAILABLE`: verifikasi tidak dapat dilakukan (mis. sampul tidak bisa dimuat)"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ------------------------------------------------------------------- OTP
+  /otp/send:
+    post:
+      tags: [OTP]
+      summary: Kirim kode OTP ke email mahasiswa
+      description: |
+        Mengirim kode 6 digit (berlaku 5 menit) ke email mahasiswa. Jeda minimal 30 detik antar
+        permintaan dan maksimal 5 pengiriman per jam per mahasiswa. Bila `SMTP_HOST` kosong, email
+        tidak dikirim dan kode hanya dicetak di log backend (development).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nim]
+              properties:
+                nim: { type: string }
+      responses:
+        '200':
+          description: Kode terkirim
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email: { type: string, example: 'bud***so@kampus.ac.id', description: Email tujuan (sudah di-mask) }
+                  expiresInSeconds: { type: integer, example: 300 }
+                  resendAfterSeconds: { type: integer, example: 30 }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/StudentNotFound' }
+        '429':
+          description: "`OTP_COOLDOWN` (menyertakan `error.details.retryAfterSeconds`) atau `OTP_RATE_LIMITED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: "`OTP_SEND_FAILED`: email gagal dikirim (tidak memakan jatah kirim ulang)"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /otp/verify:
+    post:
+      tags: [OTP]
+      summary: Verifikasi kode OTP
+      description: |
+        Bila kode benar, mengembalikan `otpToken` yang wajib dikirim ke `POST /loans`. Salah
+        memasukkan kode lebih dari 5 kali menghanguskan kode tersebut.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nim, code]
+              properties:
+                nim: { type: string }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200':
+          description: Kode benar
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  otpToken: { type: string }
+                  expiresInSeconds: { type: integer, example: 600 }
+        '400':
+          description: |
+            `VALIDATION_ERROR`, `OTP_NOT_FOUND`, `OTP_EXPIRED`, atau `OTP_INVALID`
+            (menyertakan `error.details.remainingAttempts`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404': { $ref: '#/components/responses/StudentNotFound' }
+        '429':
+          description: "`OTP_TOO_MANY_ATTEMPTS`: percobaan habis, minta kode baru"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
