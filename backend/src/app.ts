@@ -1,8 +1,11 @@
 import cors from 'cors';
 import express from 'express';
+import path from 'node:path';
 import { env } from './config/env';
 import { AppError } from './shared/exceptions/AppError';
 import { errorHandler } from './shared/middlewares/errorHandler';
+import booksRoutes from './modules/books/books.routes';
+import chatbotRoutes from './modules/chatbot/chatbot.routes';
 import capturesRoutes from './modules/captures/captures.routes';
 import { loansRouter, returnsRouter } from './modules/loans/loans.routes';
 import photosRoutes from './modules/photos/photos.routes';
@@ -18,7 +21,14 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
+// Dokumentasi API (OpenAPI 3). Bisa dibuka di Swagger Editor atau diimpor ke Postman.
+app.get('/openapi.yaml', (_req, res) => {
+  res.type('application/yaml').sendFile(path.resolve(__dirname, '../openapi.yaml'));
+});
+
 app.use('/rfid', rfidRoutes);
+app.use('/books', booksRoutes);
+app.use('/chatbot', chatbotRoutes);
 app.use('/students', studentsRoutes);
 app.use('/photos', photosRoutes);
 app.use('/captures', capturesRoutes);

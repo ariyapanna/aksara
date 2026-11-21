@@ -1,0 +1,858 @@
+openapi: 3.0.3
+info:
+  title: Aksara Backend API
+  version: 1.0.0
+  description: |
+    Backend sistem self-service perpustakaan Aksara: peminjaman dan pengembalian
+    buku lewat pembaca RFID, pengelolaan data buku, dan chatbot pencarian buku.
+
+    **Autentikasi.** Endpoint bertanda kunci (`x-device-key`) memerlukan header
+    `x-device-key` berisi nilai `DEVICE_API_KEY`. Bila `DEVICE_API_KEY` kosong di
+    server (mode development), pemeriksaan ini dilewati.
+
+    **Format error.** Semua error memakai bentuk
+    `{ "error": { "code": "...", "message": "..." } }`.
+servers:
+  - url: http://localhost:3000
+    description: Development
+tags:
+  - name: Books
+    description: Data buku (satu baris = satu buku fisik dengan satu tag RFID)
+  - name: Chatbot
+    description: Pencarian buku dan tanya-jawab (Gemini + pgvector)
+  - name: Students
+  - name: Loans
+    description: Peminjaman dan pengembalian
+  - name: RFID
+    description: Pembaca RFID (Raspberry Pi)
+  - name: Photos
+    description: Foto bukti peminjaman/pengembalian
+  - name: System
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Cek server hidup
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+
+  # ----------------------------------------------------------------- Books
+  /books:
+    get:
+      tags: [Books]
+      summary: Daftar buku
+      description: Terbaru lebih dulu. `q` mencari di judul, penulis (sebagian kata), atau ISBN (persis).
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Kata kunci judul/penulis, atau ISBN
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Daftar buku
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Book' }
+                  total: { type: integer, description: Jumlah buku yang cocok (tanpa paginasi) }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Books]
+      summary: Tambah buku
+      description: |
+        Menyimpan buku lalu langsung membuat embedding untuk pencarian chatbot.
+        Bila pembuatan embedding gagal (mis. `GEMINI_API_KEY` belum diisi), buku
+        **tetap tersimpan** dan `indexed` bernilai `false`; jalankan
+        `npm run index:books` untuk melengkapinya.
+
+        `rfidUid` disimpan huruf besar; `isbn` disimpan tanpa tanda hubung/spasi.
+        Makin lengkap `description` dan `subjects`, makin akurat pencarian chatbot.
+      security: [{ DeviceKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookCreate' }
+            example:
+              rfidUid: 724CCCF5
+              title: Belajar Pemrograman Python untuk Pemula
+              author: Budi Santoso
+              isbn: 978-0-00-000000-1
+              coverImageUrl: https://example.com/covers/python.jpg
+              description: Panduan dasar Python dari nol.
+              subjects: Pemrograman, Python
+              publisher: Informatika
+              publishYear: 2020
+              language: Indonesia
+              pageCount: 320
+              shelfLocation: Lantai 2 - Rak C-14 - Baris 3
+      responses:
+        '201':
+          description: Buku dibuat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Book' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/DeviceUnauthorized' }
+        '409':
+          description: "`RFID_UID_ALREADY_REGISTERED` atau `ISBN_ALREADY_REGISTERED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /books/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Books]
+      summary: Detail buku
+      responses:
+        '200':
+          description: Buku
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Book' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/BookNotFound' }
+    patch:
+      tags: [Books]
+      summary: Ubah sebagian data buku
+      description: |
+        Hanya field yang dikirim yang diubah. Field opsional boleh diisi `null`
+        untuk dikosongkan. Embedding dibuat ulang bila teks pencarian berubah.
+      security: [{ DeviceKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookUpdate' }
+            example:
+              shelfLocation: Lantai 2 - Rak C-15 - Baris 1
+      responses:
+        '200':
+          description: Buku setelah diubah
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Book' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/DeviceUnauthorized' }
+        '404': { $ref: '#/components/responses/BookNotFound' }
+        '409':
+          description: "`RFID_UID_ALREADY_REGISTERED` atau `ISBN_ALREADY_REGISTERED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [Books]
+      summary: Hapus buku
+      description: Hanya bisa untuk buku yang belum pernah dipinjam.
+      security: [{ DeviceKey: [] }]
+      responses:
+        '204': { description: Dihapus }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/DeviceUnauthorized' }
+        '404': { $ref: '#/components/responses/BookNotFound' }
+        '409':
+          description: "`BOOK_HAS_LOAN_HISTORY`: buku punya riwayat peminjaman"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # --------------------------------------------------------------- Chatbot
+  /chatbot/chat:
+    post:
+      tags: [Chatbot]
+      summary: Kirim pesan ke chatbot
+      description: |
+        Satu giliran percakapan. Chatbot menentukan maksud pesan, mencari buku di
+        database, lalu menjawab hanya berdasarkan data buku (judul, deskripsi,
+        status pinjam, lokasi rak). Memakai dua panggilan LLM sehingga bisa
+        memakan beberapa detik.
+
+        **Sesi.** Kirim `sessionId` dari respons sebelumnya agar pertanyaan lanjutan
+        ("yang kedua rak berapa?") dipahami. Tanpa `sessionId`, sesi baru dibuat.
+        Sesi disimpan di memori server dan kedaluwarsa setelah 15 menit tanpa
+        aktivitas atau saat server restart; selalu pakai `sessionId` dari respons
+        terbaru, karena bisa berbeda dari yang dikirim.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, maxLength: 500, example: cari buku pemrograman }
+                sessionId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,64}$'
+      responses:
+        '200':
+          description: Jawaban chatbot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '429':
+          description: "`CHATBOT_BUSY`: kuota Gemini habis; coba lagi sesaat lagi"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: "`CHATBOT_LLM_FAILED`: model bahasa gagal menjawab"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: "`CHATBOT_NOT_CONFIGURED`: `GEMINI_API_KEY` belum diisi"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /chatbot/sessions/{sessionId}:
+    delete:
+      tags: [Chatbot]
+      summary: Akhiri sesi percakapan
+      description: Panggil saat pengguna selesai, supaya percakapan tidak terbawa ke pengguna berikutnya. Aman dipanggil untuk sesi yang tidak ada.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Sesi dihapus }
+
+  /chatbot/search:
+    post:
+      tags: [Chatbot]
+      summary: Pencarian semantik buku (tanpa LLM)
+      description: Hasil mentah pencarian vektor, diurutkan dari yang paling mirip. Berguna untuk pengujian atau pencarian tanpa percakapan.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, example: buku tentang sejarah }
+                limit: { type: integer, minimum: 1, maximum: 20, default: 10 }
+                filters:
+                  type: object
+                  description: Semua opsional
+                  properties:
+                    language: { type: string, description: Persis sama dengan nilai `language` di buku (tidak peka huruf besar/kecil), example: Indonesia }
+                    publishYearMin: { type: integer }
+                    publishYearMax: { type: integer }
+                    pageCountMin: { type: integer }
+                    pageCountMax: { type: integer }
+      responses:
+        '200':
+          description: Hasil pencarian
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ChatBook'
+                        - type: object
+                          required: [similarity]
+                          properties:
+                            similarity:
+                              type: number
+                              description: Kemiripan cosine 0..1
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: "`CHATBOT_NOT_CONFIGURED`: `GEMINI_API_KEY` belum diisi"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # -------------------------------------------------------------- Students
+  /students/{nim}:
+    get:
+      tags: [Students]
+      summary: Data mahasiswa dan status pinjamannya
+      description: Dipanggil setelah QR mahasiswa dipindai (isi QR = NIM).
+      parameters:
+        - $ref: '#/components/parameters/Nim'
+      responses:
+        '200':
+          description: Mahasiswa dan status pinjaman
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  student: { $ref: '#/components/schemas/Student' }
+                  loanStatus: { $ref: '#/components/schemas/LoanStatus' }
+        '404': { $ref: '#/components/responses/StudentNotFound' }
+
+  /students/{nim}/loans:
+    get:
+      tags: [Students]
+      summary: Buku yang sedang dipinjam mahasiswa
+      parameters:
+        - $ref: '#/components/parameters/Nim'
+      responses:
+        '200':
+          description: Pinjaman aktif
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  student: { $ref: '#/components/schemas/Student' }
+                  loans:
+                    type: array
+                    items: { $ref: '#/components/schemas/LoanedBook' }
+        '404': { $ref: '#/components/responses/StudentNotFound' }
+
+  # ----------------------------------------------------------------- Loans
+  /loans:
+    post:
+      tags: [Loans]
+      summary: Pinjam buku
+      description: Hanya buku yang saat ini terbaca di pembaca RFID yang boleh dipinjam. Maksimal 2 pinjaman aktif per mahasiswa.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nim, uids]
+              properties:
+                nim: { type: string }
+                uids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: { type: string, description: UID tag RFID }
+                photoPath: { type: string, description: 'Hasil POST /photos atau POST /captures, mis. /uploads/<uuid>.jpg' }
+      responses:
+        '201':
+          description: Peminjaman tercatat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoanResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404':
+          description: "`STUDENT_NOT_FOUND` atau `BOOK_NOT_REGISTERED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: "`BOOK_NOT_DETECTED` atau `BOOK_ALREADY_BORROWED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: "`LOAN_LIMIT_EXCEEDED`: melebihi kuota pinjaman"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /returns/check:
+    post:
+      tags: [Loans]
+      summary: Cek buku yang akan dikembalikan
+      description: Langkah 1 pengembalian. Menandai tiap buku apakah sedang terbaca di pembaca RFID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReturnRequest' }
+      responses:
+        '200':
+          description: Hasil pengecekan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReturnCheckItem' }
+                  allDetected: { type: boolean }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404':
+          description: "`STUDENT_NOT_FOUND` atau `LOAN_ITEM_NOT_FOUND`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /returns:
+    post:
+      tags: [Loans]
+      summary: Kembalikan buku
+      description: Langkah 2 pengembalian. Hanya berhasil bila semua buku terpilih sedang terbaca di pembaca RFID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReturnRequest' }
+      responses:
+        '200':
+          description: Pengembalian tercatat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReturnResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404':
+          description: "`STUDENT_NOT_FOUND` atau `LOAN_ITEM_NOT_FOUND`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: "`BOOK_NOT_DETECTED`: ada buku yang belum terbaca RFID"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ------------------------------------------------------------------ RFID
+  /rfid/books/active:
+    get:
+      tags: [RFID]
+      summary: Buku yang sedang terbaca di pembaca RFID
+      responses:
+        '200':
+          description: Daftar buku aktif
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  books:
+                    type: array
+                    items: { $ref: '#/components/schemas/ActiveBook' }
+
+  /rfid/events/stream:
+    get:
+      tags: [RFID]
+      summary: Stream realtime (Server-Sent Events)
+      description: |
+        Koneksi SSE yang tetap terbuka. Event yang dikirim (`event:` lalu `data:` JSON):
+
+        | event | data |
+        |---|---|
+        | `snapshot` | `{ books: ActiveBook[] }`, sekali saat terhubung |
+        | `book_added` | `ActiveBook` |
+        | `book_updated` | `ActiveBook` |
+        | `book_removed` | `{ uid, copyId }` |
+        | `loan_completed` | `LoanResult` |
+        | `return_completed` | `ReturnResult` |
+        | `capture_requested` | `{ captureId }` (untuk Raspberry Pi) |
+        | `ping` | `{}` tiap 20 detik; tanda koneksi hidup |
+      responses:
+        '200':
+          description: Stream SSE
+          content:
+            text/event-stream:
+              schema: { type: string }
+
+  /rfid/events:
+    post:
+      tags: [RFID]
+      summary: Kirim event pembaca RFID (dari perangkat)
+      description: Idempoten terhadap `eventId`; event yang sama boleh dikirim ulang.
+      security: [{ DeviceKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RfidEvent' }
+      responses:
+        '200':
+          description: Event diterima
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RfidEventResult' }
+        '400':
+          description: "`INVALID_RFID_EVENT`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/DeviceUnauthorized' }
+
+  # ---------------------------------------------------------------- Photos
+  /photos:
+    post:
+      tags: [Photos]
+      summary: Unggah foto
+      description: Body adalah bytes gambar mentah (bukan multipart). Maksimal 5 MB; tipe dideteksi dari isi file.
+      requestBody:
+        required: true
+        content:
+          image/jpeg: { schema: { type: string, format: binary } }
+          image/png: { schema: { type: string, format: binary } }
+          image/webp: { schema: { type: string, format: binary } }
+      responses:
+        '201':
+          description: Foto tersimpan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Photo' }
+        '400':
+          description: "`INVALID_PHOTO`: body kosong"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: "`UNSUPPORTED_IMAGE`: bukan JPEG/PNG/WebP"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /uploads/{fileName}:
+    get:
+      tags: [Photos]
+      summary: Ambil foto yang sudah diunggah
+      parameters:
+        - name: fileName
+          in: path
+          required: true
+          schema: { type: string, example: 3f2b8c1e-0000-4000-8000-000000000000.jpg }
+      responses:
+        '200':
+          description: Gambar
+          content:
+            image/*: { schema: { type: string, format: binary } }
+        '404': { description: Tidak ditemukan }
+
+  /captures:
+    post:
+      tags: [Photos]
+      summary: Minta Raspberry Pi memotret
+      description: Menahan koneksi hingga Pi mengunggah foto (maksimal 10 detik).
+      responses:
+        '201':
+          description: Foto diambil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Photo' }
+        '504':
+          description: "`CAPTURE_TIMEOUT`: kamera tidak merespons"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /captures/{captureId}/photo:
+    post:
+      tags: [Photos]
+      summary: Unggah hasil foto (dari Raspberry Pi)
+      security: [{ DeviceKey: [] }]
+      parameters:
+        - name: captureId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          image/jpeg: { schema: { type: string, format: binary } }
+          image/png: { schema: { type: string, format: binary } }
+          image/webp: { schema: { type: string, format: binary } }
+      responses:
+        '201':
+          description: Foto tersimpan dan permintaan dipenuhi
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Photo' }
+        '401': { $ref: '#/components/responses/DeviceUnauthorized' }
+        '404':
+          description: "`CAPTURE_NOT_FOUND`: permintaan tidak ada atau sudah kedaluwarsa"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+components:
+  securitySchemes:
+    DeviceKey:
+      type: apiKey
+      in: header
+      name: x-device-key
+      description: Nilai `DEVICE_API_KEY` server. Dilewati bila `DEVICE_API_KEY` kosong.
+
+  parameters:
+    Nim:
+      name: nim
+      in: path
+      required: true
+      schema: { type: string, example: '2310101023' }
+
+  responses:
+    ValidationError:
+      description: "`VALIDATION_ERROR`: input tidak valid"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: VALIDATION_ERROR, message: title wajib diisi } }
+    DeviceUnauthorized:
+      description: "`DEVICE_UNAUTHORIZED`: header x-device-key salah atau tidak ada"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BookNotFound:
+      description: "`BOOK_NOT_FOUND`"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    StudentNotFound:
+      description: "`STUDENT_NOT_FOUND`"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string }
+
+    Photo:
+      type: object
+      required: [photoPath]
+      properties:
+        photoPath: { type: string, example: /uploads/3f2b8c1e-0000-4000-8000-000000000000.jpg }
+
+    # ----- Books
+    BookCreate:
+      type: object
+      required: [rfidUid, title, author, isbn, coverImageUrl]
+      properties:
+        rfidUid: { type: string, description: UID tag RFID (heksadesimal; disimpan huruf besar), example: 724CCCF5 }
+        title: { type: string, maxLength: 255 }
+        author: { type: string, maxLength: 255 }
+        isbn: { type: string, description: ISBN-10 atau ISBN-13; tanda hubung dan spasi diabaikan }
+        coverImageUrl: { type: string, format: uri, maxLength: 255, description: URL http(s) }
+        description: { type: string, nullable: true, maxLength: 20000 }
+        subjects: { type: string, nullable: true, maxLength: 2000, description: 'Dipisah koma, mis. "Pemrograman, Python"' }
+        publisher: { type: string, nullable: true, maxLength: 255 }
+        publishYear: { type: integer, nullable: true, minimum: 1000, maximum: 2100 }
+        language: { type: string, nullable: true, maxLength: 64, example: Indonesia }
+        pageCount: { type: integer, nullable: true, minimum: 1, maximum: 100000 }
+        shelfLocation: { type: string, nullable: true, maxLength: 255, example: Lantai 2 - Rak C-14 - Baris 3 }
+
+    BookUpdate:
+      type: object
+      minProperties: 1
+      description: Semua field opsional; minimal satu harus dikirim.
+      properties:
+        rfidUid: { type: string }
+        title: { type: string, maxLength: 255 }
+        author: { type: string, maxLength: 255 }
+        isbn: { type: string }
+        coverImageUrl: { type: string, format: uri, maxLength: 255 }
+        description: { type: string, nullable: true, maxLength: 20000 }
+        subjects: { type: string, nullable: true, maxLength: 2000 }
+        publisher: { type: string, nullable: true, maxLength: 255 }
+        publishYear: { type: integer, nullable: true, minimum: 1000, maximum: 2100 }
+        language: { type: string, nullable: true, maxLength: 64 }
+        pageCount: { type: integer, nullable: true, minimum: 1, maximum: 100000 }
+        shelfLocation: { type: string, nullable: true, maxLength: 255 }
+
+    Book:
+      type: object
+      required: [id, rfidUid, title, author, isbn, coverImageUrl, isBorrowed, indexed, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        rfidUid: { type: string }
+        title: { type: string }
+        author: { type: string }
+        isbn: { type: string }
+        coverImageUrl: { type: string }
+        description: { type: string, nullable: true }
+        subjects: { type: string, nullable: true }
+        publisher: { type: string, nullable: true }
+        publishYear: { type: integer, nullable: true }
+        language: { type: string, nullable: true }
+        pageCount: { type: integer, nullable: true }
+        shelfLocation: { type: string, nullable: true }
+        isBorrowed: { type: boolean }
+        indexed: { type: boolean, description: Embedding pencarian chatbot sudah dibuat }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    # ----- Chatbot
+    ChatBook:
+      type: object
+      required: [id, title, author, isbn, coverImageUrl, available]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        author: { type: string }
+        isbn: { type: string }
+        coverImageUrl: { type: string }
+        description: { type: string, nullable: true }
+        subjects: { type: string, nullable: true }
+        publisher: { type: string, nullable: true }
+        publishYear: { type: integer, nullable: true }
+        language: { type: string, nullable: true }
+        pageCount: { type: integer, nullable: true }
+        shelfLocation: { type: string, nullable: true, description: Null bila lokasi belum dicatat }
+        available: { type: boolean, description: false bila sedang dipinjam }
+
+    ChatResponse:
+      type: object
+      required: [sessionId, intent, answer, books]
+      properties:
+        sessionId: { type: string, description: Kirim kembali pada pesan berikutnya }
+        intent:
+          type: string
+          enum: [SEARCH, FOLLOWUP, GENERAL]
+          description: SEARCH = mencari buku; FOLLOWUP = bertanya soal buku yang baru ditampilkan; GENERAL = sapaan/di luar pencarian
+        answer: { type: string, description: Teks jawaban untuk ditampilkan }
+        books:
+          type: array
+          description: Buku yang disebut di `answer` (maks. 5), untuk ditampilkan sebagai kartu
+          items: { $ref: '#/components/schemas/ChatBook' }
+
+    # ----- Students & loans
+    Student:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        nim: { type: string }
+        name: { type: string }
+        email: { type: string }
+
+    LoanedBook:
+      type: object
+      properties:
+        loanItemId: { type: string, format: uuid }
+        bookId: { type: string, format: uuid }
+        loanId: { type: string, format: uuid }
+        uid: { type: string }
+        title: { type: string }
+        author: { type: string }
+        isbn: { type: string }
+        coverUrl: { type: string }
+        loanedAt: { type: string, format: date-time }
+        dueAt: { type: string, format: date-time }
+        overdue: { type: boolean }
+
+    LoanStatus:
+      type: object
+      properties:
+        activeLoans:
+          type: array
+          items: { $ref: '#/components/schemas/LoanedBook' }
+        activeCount: { type: integer }
+        maxLoans: { type: integer }
+        remainingQuota: { type: integer }
+        canBorrow: { type: boolean }
+
+    LoanResult:
+      type: object
+      properties:
+        loanId: { type: string, format: uuid }
+        nim: { type: string }
+        loanedAt: { type: string, format: date-time }
+        dueAt: { type: string, format: date-time }
+        photoPath: { type: string, nullable: true }
+        books:
+          type: array
+          items:
+            type: object
+            properties:
+              bookId: { type: string, format: uuid }
+              uid: { type: string }
+              title: { type: string }
+              author: { type: string }
+
+    ReturnRequest:
+      type: object
+      required: [nim, loanItemIds]
+      properties:
+        nim: { type: string }
+        loanItemIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, format: uuid }
+        photoPath:
+          type: string
+          description: Dipakai oleh POST /returns saja (diabaikan oleh /returns/check)
+
+    ReturnCheckItem:
+      allOf:
+        - $ref: '#/components/schemas/LoanedBook'
+        - type: object
+          properties:
+            detected: { type: boolean, description: Sedang terbaca di pembaca RFID }
+
+    ReturnResult:
+      type: object
+      properties:
+        returnId: { type: string, format: uuid }
+        returnedAt: { type: string, format: date-time }
+        photoPath: { type: string, nullable: true }
+        books:
+          type: array
+          items: { $ref: '#/components/schemas/LoanedBook' }
+
+    # ----- RFID
+    ActiveBook:
+      type: object
+      properties:
+        uid: { type: string }
+        copyId: { type: string, format: uuid }
+        title: { type: string }
+        author: { type: string }
+        isbn: { type: string }
+        coverUrl: { type: string }
+        isBorrowed: { type: boolean }
+        detectedAt: { type: string, format: date-time }
+
+    RfidEvent:
+      type: object
+      required: [eventId, readerId, uid, eventType]
+      properties:
+        eventId: { type: string, description: Unik per event; dipakai untuk idempotensi }
+        readerId: { type: string }
+        uid: { type: string, pattern: '^[0-9a-fA-F]+$' }
+        eventType: { type: string, enum: [TAG_DETECTED, TAG_REMOVED], description: '`type` diterima sebagai alias' }
+        timestamp: { type: string, format: date-time }
+
+    RfidEventResult:
+      type: object
+      required: [received]
+      properties:
+        received: { type: boolean, enum: [true] }
+        duplicate: { type: boolean }
+        registered: { type: boolean, description: UID terdaftar sebagai buku }

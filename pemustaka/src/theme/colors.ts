@@ -9,4 +9,8 @@ export const colors = {
   textSecondary: '#627168',
 
   border: '#E8EEE9',
+
+  // Status "sedang dipinjam" dan pesan error.
+  warning: '#B45309',
+  warningLight: '#FEF3C7',
 };
