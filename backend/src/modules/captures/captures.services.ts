@@ -48,7 +48,7 @@ class CapturesService {
       });
     }
 
-    const { photoPath } = await photosService.save(data);
+    const { photoPath } = await photosService.save(data, { captured: true });
 
     clearTimeout(entry.timer);
     this.pending.delete(captureId);

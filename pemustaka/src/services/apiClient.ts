@@ -1,4 +1,5 @@
 import { API_URL } from '../config/api';
+import { SYSTEM_ERROR_MESSAGE } from '../utils/format';
 
 // fetch di React Native tidak punya timeout bawaan: request yang tersangkut
 // (Wi-Fi putus, koneksi keep-alive mati) akan menunggu selamanya.
@@ -71,6 +72,21 @@ export function postJson<T>(
     },
     timeoutMs,
   );
+}
+
+// Pesan untuk transaksi pinjam/kembali yang gagal. Penolakan yang disengaja server (buku tidak
+// cocok dengan tag, kuota habis, kamera tidak merespons, dst.) membawa pesan yang menjelaskan
+// penyebabnya, jadi ditampilkan apa adanya. Pesan generik hanya untuk error yang tak terduga.
+export function transactionErrorMessage(error: unknown): string {
+  if (
+    error instanceof ApiError &&
+    error.code !== 'INTERNAL_SERVER_ERROR' &&
+    error.code !== 'UNKNOWN_ERROR'
+  ) {
+    return error.message;
+  }
+
+  return SYSTEM_ERROR_MESSAGE;
 }
 
 // Pesan yang aman ditampilkan ke pengguna untuk error apa pun.

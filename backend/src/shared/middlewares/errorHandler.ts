@@ -4,7 +4,11 @@ import { AppError } from '../exceptions/AppError';
 export const errorHandler: ErrorRequestHandler = (err: any, _req, res, _next) => {
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
-      error: { code: err.code, message: err.message },
+      error: {
+        code: err.code,
+        message: err.message,
+        ...(err.details !== undefined && { details: err.details }),
+      },
     });
     return;
   }

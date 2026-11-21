@@ -342,7 +342,12 @@ paths:
     post:
       tags: [Loans]
       summary: Pinjam buku
-      description: Hanya buku yang saat ini terbaca di pembaca RFID yang boleh dipinjam. Maksimal 2 pinjaman aktif per mahasiswa.
+      description: |
+        Hanya buku yang saat ini terbaca di pembaca RFID yang boleh dipinjam. Maksimal 2 pinjaman aktif per mahasiswa.
+
+        **Verifikasi visual** (`VISION_MODE=enforce`, default): foto dari kamera Pi (`POST /captures`) wajib
+        disertakan, dan buku fisik di foto harus cocok dengan sampul buku yang terdaftar pada tag yang terbaca.
+        Dengan begitu tag RFID yang dipindah ke buku lain tidak lolos. Satu foto hanya boleh dipakai satu transaksi.
       requestBody:
         required: true
         content:
@@ -357,26 +362,42 @@ paths:
                   minItems: 1
                   maxItems: 50
                   items: { type: string, description: UID tag RFID }
-                photoPath: { type: string, description: 'Hasil POST /photos atau POST /captures, mis. /uploads/<uuid>.jpg' }
+                photoPath:
+                  type: string
+                  description: |
+                    Hasil `POST /captures`, mis. /uploads/<uuid>.jpg. Wajib bila verifikasi visual aktif;
+                    foto dari `POST /photos` ditolak (`PHOTO_NOT_FROM_CAMERA`).
       responses:
         '201':
           description: Peminjaman tercatat
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LoanResult' }
-        '400': { $ref: '#/components/responses/ValidationError' }
+        '400':
+          description: "`VALIDATION_ERROR`, `INVALID_PHOTO`, `PHOTO_REQUIRED` atau `PHOTO_NOT_FROM_CAMERA`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: "`STUDENT_NOT_FOUND` atau `BOOK_NOT_REGISTERED`"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: "`BOOK_NOT_DETECTED` atau `BOOK_ALREADY_BORROWED`"
+          description: "`BOOK_NOT_DETECTED`, `BOOK_ALREADY_BORROWED` atau `PHOTO_ALREADY_USED`"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '422':
-          description: "`LOAN_LIMIT_EXCEEDED`: melebihi kuota pinjaman"
+          description: |
+            `LOAN_LIMIT_EXCEEDED` (melebihi kuota), `BOOK_IDENTITY_MISMATCH` (buku di foto tidak sesuai
+            tag RFID) atau `BOOK_VERIFICATION_FAILED` (kamera tidak berhasil mengisolasi semua buku).
+            Dua yang terakhir menyertakan `error.details` (IdentityResult).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: "`VISION_UNAVAILABLE`: verifikasi tidak dapat dilakukan (mis. sampul tidak bisa dimuat)"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -414,7 +435,13 @@ paths:
     post:
       tags: [Loans]
       summary: Kembalikan buku
-      description: Langkah 2 pengembalian. Hanya berhasil bila semua buku terpilih sedang terbaca di pembaca RFID.
+      description: |
+        Langkah 2 pengembalian. Hanya berhasil bila semua buku terpilih sedang terbaca di pembaca RFID.
+
+        **Verifikasi visual** (`VISION_MODE=enforce`, default): foto dari kamera Pi wajib. Buku di foto harus
+        cocok dengan sampul buku yang dikembalikan (jika tidak: 422 `BOOK_IDENTITY_MISMATCH`). Kondisi fisik tiap
+        buku lalu dibandingkan dengan foto saat dipinjam; hasilnya ada di `conditionChecks` dan hanya untuk
+        pustakawan, tidak menghalangi pengembalian.
       requestBody:
         required: true
         content:
@@ -426,14 +453,28 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ReturnResult' }
-        '400': { $ref: '#/components/responses/ValidationError' }
+        '400':
+          description: "`VALIDATION_ERROR`, `INVALID_PHOTO`, `PHOTO_REQUIRED` atau `PHOTO_NOT_FROM_CAMERA`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: "`STUDENT_NOT_FOUND` atau `LOAN_ITEM_NOT_FOUND`"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: "`BOOK_NOT_DETECTED`: ada buku yang belum terbaca RFID"
+          description: "`BOOK_NOT_DETECTED` (ada buku yang belum terbaca RFID) atau `PHOTO_ALREADY_USED`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: "`BOOK_IDENTITY_MISMATCH` atau `BOOK_VERIFICATION_FAILED`; menyertakan `error.details` (IdentityResult)"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: "`VISION_UNAVAILABLE`"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -643,6 +684,8 @@ components:
           properties:
             code: { type: string, example: VALIDATION_ERROR }
             message: { type: string }
+            details:
+              description: Data tambahan; pada `BOOK_IDENTITY_MISMATCH` / `BOOK_VERIFICATION_FAILED` berisi IdentityResult.
 
     Photo:
       type: object
@@ -765,6 +808,8 @@ components:
         loanedAt: { type: string, format: date-time }
         dueAt: { type: string, format: date-time }
         overdue: { type: boolean }
+        loanPhotoPath: { type: string, nullable: true, description: Foto saat peminjaman (pembanding kondisi) }
+        loanBookCount: { type: integer, description: Jumlah buku pada transaksi peminjaman yang sama }
 
     LoanStatus:
       type: object
@@ -825,6 +870,50 @@ components:
         books:
           type: array
           items: { $ref: '#/components/schemas/LoanedBook' }
+        conditionChecks:
+          type: array
+          description: Kosong bila verifikasi visual dimatikan
+          items: { $ref: '#/components/schemas/ConditionResult' }
+        needsReview:
+          type: boolean
+          description: true bila ada buku dengan perbedaan visual yang perlu dicek pustakawan
+
+    ConditionResult:
+      type: object
+      properties:
+        loanItemId: { type: string, format: uuid }
+        bookId: { type: string, format: uuid }
+        title: { type: string }
+        status:
+          type: string
+          enum: [OK, DIFFERENCE_DETECTED, UNAVAILABLE]
+          description: UNAVAILABLE = foto pembanding tidak ada / tidak bisa dianalisis (lihat `note`)
+        ssim: { type: number, nullable: true, description: 'Kemiripan 0-100' }
+        differenceCount: { type: integer, nullable: true }
+        evidencePath: { type: string, nullable: true, description: Foto dengan lingkaran merah di titik perbedaan }
+        note: { type: string, nullable: true }
+
+    IdentityResult:
+      type: object
+      properties:
+        allVerified: { type: boolean }
+        mode:
+          type: string
+          enum: [positional, assignment]
+          description: positional = dicocokkan ke posisi reader (butuh VISION_READER_ORDER); assignment = pasangan terbaik
+        detectedBooks: { type: integer, description: Jumlah buku yang berhasil diisolasi di foto }
+        expectedBooks: { type: integer }
+        books:
+          type: array
+          items:
+            type: object
+            properties:
+              uid: { type: string }
+              bookId: { type: string, format: uuid }
+              title: { type: string }
+              verified: { type: boolean }
+              inliers: { type: integer, description: Fitur sampul yang cocok secara geometris }
+              note: { type: string }
 
     # ----- RFID
     ActiveBook:
@@ -837,6 +926,7 @@ components:
         isbn: { type: string }
         coverUrl: { type: string }
         isBorrowed: { type: boolean }
+        readerId: { type: string, description: Reader yang pertama mendeteksi tag }
         detectedAt: { type: string, format: date-time }
 
     RfidEvent:

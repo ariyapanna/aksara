@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../../config/env';
+import { postgres } from '../../infrastructure/database/postgres';
 import { AppError } from '../../shared/exceptions/AppError';
 
 // Path publik tempat foto disajikan (lihat express.static di app.ts).
@@ -19,7 +20,9 @@ function detectExtension(data: Buffer): 'jpg' | 'png' | 'webp' | undefined {
 
 class PhotosService {
   // Menyimpan gambar ke folder uploads dan mengembalikan path-nya.
-  async save(data: Buffer): Promise<{ photoPath: string }> {
+  // `captured` menandai foto yang diambil kamera Raspberry Pi lewat /captures; hanya foto
+  // seperti itu yang dipercaya sebagai bukti pinjam/kembali (POST /photos terbuka untuk siapa pun).
+  async save(data: Buffer, options: { captured?: boolean } = {}): Promise<{ photoPath: string }> {
     const extension = detectExtension(data);
 
     if (!extension) {
@@ -34,7 +37,32 @@ class PhotosService {
     await mkdir(env.uploadDir, { recursive: true });
     await writeFile(path.join(env.uploadDir, fileName), data);
 
-    return { photoPath: `${PHOTO_PATH_PREFIX}/${fileName}` };
+    const photoPath = `${PHOTO_PATH_PREFIX}/${fileName}`;
+
+    if (options.captured) {
+      await postgres.query(`INSERT INTO captured_photos (photo_path) VALUES ($1)`, [photoPath]);
+    }
+
+    return { photoPath };
+  }
+
+  async assertCaptured(photoPath: string): Promise<void> {
+    const { rowCount } = await postgres.query(
+      `SELECT 1 FROM captured_photos WHERE photo_path = $1`,
+      [photoPath],
+    );
+
+    if (!rowCount) {
+      throw new AppError('Foto harus diambil lewat kamera perangkat (POST /captures)', {
+        statusCode: 400,
+        code: 'PHOTO_NOT_FROM_CAMERA',
+      });
+    }
+  }
+
+  async read(photoPath: string): Promise<Buffer> {
+    await this.assertExists(photoPath);
+    return readFile(path.join(env.uploadDir, path.basename(photoPath)));
   }
 
   // Memastikan path berasal dari upload kita dan filenya memang ada.

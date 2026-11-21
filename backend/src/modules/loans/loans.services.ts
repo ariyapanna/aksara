@@ -7,6 +7,8 @@ import { photosService } from '../photos/photos.services';
 import { studentsRepository } from '../students/students.repository';
 import { studentsService } from '../students/students.services';
 import { rfidService } from '../rfid/rfid.services';
+import { visionService } from '../vision/vision.services';
+import type { ConditionResult } from '../vision/vision.types';
 import { loansRepository } from './loans.repository';
 import type { LoanedBook, LoanResult, LoanStatus, ReturnCheckItem, ReturnResult } from './loans.types';
 
@@ -15,6 +17,28 @@ function unique<T>(values: T[]): T[] {
 }
 
 class LoansService {
+  // Verifikasi visual membutuhkan foto asli dari kamera Pi yang belum pernah dipakai transaksi lain.
+  private async assertEvidencePhoto(photoPath: string | undefined): Promise<void> {
+    if (!photoPath) {
+      if (visionService.enabled) {
+        throw new AppError('Foto buku wajib disertakan (ambil lewat POST /captures)', {
+          statusCode: 400,
+          code: 'PHOTO_REQUIRED',
+        });
+      }
+      return;
+    }
+
+    if (visionService.enabled) await photosService.assertCaptured(photoPath);
+
+    if (await loansRepository.isPhotoUsed(photoPath)) {
+      throw new AppError('Foto ini sudah dipakai pada transaksi lain', {
+        statusCode: 409,
+        code: 'PHOTO_ALREADY_USED',
+      });
+    }
+  }
+
   async listActiveLoans(nim: string): Promise<LoanedBook[]> {
     const student = await studentsService.getByNim(nim);
     return loansRepository.findActiveByStudent(student.id);
@@ -41,6 +65,7 @@ class LoansService {
     photoPath?: string,
   ): Promise<LoanResult> {
     if (photoPath) await photosService.assertExists(photoPath);
+    await this.assertEvidencePhoto(photoPath);
 
     const uids = unique(rawUids.map(uid => uid.trim().toUpperCase()));
 
@@ -50,6 +75,29 @@ class LoansService {
         `Buku belum terdeteksi di pembaca RFID: ${notDetected.join(', ')}`,
         { statusCode: 409, code: 'BOOK_NOT_DETECTED' },
       );
+    }
+
+    // Tag RFID bisa dipindah ke buku lain, jadi pastikan buku fisik di foto memang buku
+    // yang terdaftar pada tag tersebut. Dilakukan sebelum transaksi dibuka karena berat
+    // dan tidak boleh menahan kunci baris database. Tag yang tidak terdaftar dibiarkan
+    // lolos ke transaksi di bawah, yang menolaknya dengan BOOK_NOT_REGISTERED.
+    if (visionService.enabled && photoPath) {
+      const registered = await loansRepository.findBooksByUid(uids);
+
+      if (registered.length === uids.length) {
+        const identity = await visionService.verifyBorrow(
+          photoPath,
+          registered.map(book => ({
+            uid: book.rfidUid,
+            bookId: book.id,
+            title: book.title,
+            coverUrl: book.coverUrl,
+            readerId: rfidService.getActiveBook(book.rfidUid)?.readerId,
+          })),
+        );
+
+        visionService.assertIdentity(identity);
+      }
     }
 
     const result = await withTransaction(async db => {
@@ -146,6 +194,43 @@ class LoansService {
   ): Promise<ReturnResult> {
     const ids = unique(loanItemIds);
     if (photoPath) await photosService.assertExists(photoPath);
+    await this.assertEvidencePhoto(photoPath);
+
+    // Identitas buku di foto wajib cocok dengan pinjaman yang dikembalikan; kondisi fisiknya
+    // dibandingkan dengan foto saat dipinjam dan hanya dicatat untuk pustakawan.
+    let conditionChecks: ConditionResult[] = [];
+
+    if (visionService.enabled && photoPath) {
+      const student = await studentsService.getByNim(nim);
+      const active = await loansRepository.findActiveByStudent(student.id);
+      const selected = active.filter(item => ids.includes(item.loanItemId));
+      this.assertAllFound(ids, selected);
+
+      const missing = selected.filter(item => !rfidService.isDetected(item.uid));
+      if (missing.length > 0) {
+        throw new AppError(
+          `Buku belum terdeteksi di pembaca RFID: ${missing.map(item => item.title).join(', ')}`,
+          { statusCode: 409, code: 'BOOK_NOT_DETECTED' },
+        );
+      }
+
+      const inspection = await visionService.inspectReturn(
+        photoPath,
+        selected.map(item => ({
+          uid: item.uid,
+          bookId: item.bookId,
+          title: item.title,
+          coverUrl: item.coverUrl,
+          loanItemId: item.loanItemId,
+          loanId: item.loanId,
+          loanPhotoPath: item.loanPhotoPath,
+          loanBookCount: item.loanBookCount,
+        })),
+      );
+
+      visionService.assertIdentity(inspection.identity);
+      conditionChecks = inspection.conditions;
+    }
 
     const { books, returned } = await withTransaction(async db => {
       const student = await studentsRepository.findByNim(nim.trim(), db);
@@ -174,6 +259,8 @@ class LoansService {
         db,
       );
 
+      await loansRepository.saveConditionChecks(returned.id, conditionChecks, db);
+
       return { books: items, returned };
     });
 
@@ -184,6 +271,8 @@ class LoansService {
       returnedAt: returned.returnedAt.toISOString(),
       photoPath: photoPath ?? null,
       books,
+      conditionChecks,
+      needsReview: conditionChecks.some(check => check.status === 'DIFFERENCE_DETECTED'),
     };
     eventBus.publish('return_completed', result);
 

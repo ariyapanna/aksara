@@ -16,12 +16,12 @@ import OtpInput from "../components/OtpInput";
 import TransactionProcessingModal, { ProcessingStage } from "../components/TransactionProcessingModal";
 import { IconButton } from "../components/IconButton";
 import { rfidBookToBook, useRfidBooks } from "../hooks/useRfidBooks";
-import { errorMessageOf } from "../services/apiClient";
+import { errorMessageOf, transactionErrorMessage } from "../services/apiClient";
 import { createLoan, lookupStudent, requestCapture } from "../services/libraryService";
 import { sendOtp, verifyOtp } from "../services/otpService";
 import { LoanResult, LoanStatus } from "../types/loan";
 import { Student } from "../types/student";
-import { SYSTEM_ERROR_MESSAGE, formatDate, maskEmail } from "../utils/format";
+import { formatDate, maskEmail } from "../utils/format";
 
 // identity: scan QR dulu → blocked: kuota habis → book: letakkan buku → otp → success
 type Step = "identity" | "blocked" | "book" | "otp" | "success";
@@ -143,7 +143,7 @@ export default function PeminjamanScreen() {
       setStep("success");
     } catch (error) {
       console.error('Transaksi gagal:', error);
-      setErrorMessage(SYSTEM_ERROR_MESSAGE);
+      setErrorMessage(transactionErrorMessage(error));
     }
   };
 

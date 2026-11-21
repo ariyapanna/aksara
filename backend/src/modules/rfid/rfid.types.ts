@@ -17,6 +17,8 @@ export interface ActiveBook {
   isbn: string;
   coverUrl: string;
   isBorrowed: boolean;
+  // Reader yang pertama kali mendeteksi tag; dipakai untuk mencocokkan posisi buku di foto.
+  readerId: string;
   detectedAt: string;
 }
 

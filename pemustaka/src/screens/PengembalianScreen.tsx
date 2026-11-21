@@ -13,11 +13,10 @@ import IdentityScanModal from "../components/IdentityScanModal";
 import TransactionProcessingModal, { ProcessingStage } from "../components/TransactionProcessingModal";
 import { IconButton } from "../components/IconButton";
 import { useRfidBooks } from "../hooks/useRfidBooks";
-import { errorMessageOf } from "../services/apiClient";
+import { errorMessageOf, transactionErrorMessage } from "../services/apiClient";
 import { createReturn, lookupStudent, requestCapture } from "../services/libraryService";
 import { LoanedBook, ReturnResult } from "../types/loan";
 import { Student } from "../types/student";
-import { SYSTEM_ERROR_MESSAGE } from "../utils/format";
 
 // identity: scan QR → empty: tidak ada pinjaman → select: pilih buku → scan: letakkan buku → success
 type Step = "identity" | "empty" | "select" | "scan" | "success";
@@ -94,7 +93,7 @@ export default function PengembalianScreen() {
       setStep("success");
     } catch (error) {
       console.error('Transaksi gagal:', error);
-      setErrorMessage(SYSTEM_ERROR_MESSAGE);
+      setErrorMessage(transactionErrorMessage(error));
     }
   };
 

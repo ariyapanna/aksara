@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { postgres } from '../../infrastructure/database/postgres';
+import type { ConditionResult } from '../vision/vision.types';
 import type { LoanedBook } from './loans.types';
 
 type Db = Pick<PoolClient, 'query'>;
@@ -17,11 +18,15 @@ function toLoanedBook(row: any): LoanedBook {
     loanedAt: row.loaned_at.toISOString(),
     dueAt: row.due_at.toISOString(),
     overdue: row.due_at < new Date(),
+    loanPhotoPath: row.loan_photo_path,
+    loanBookCount: row.loan_book_count,
   };
 }
 
 const LOANED_BOOK_COLUMNS = `
   li.id AS loan_item_id, li.book_id, l.id AS loan_id, l.loaned_at, l.due_at,
+  l.photo_path AS loan_photo_path,
+  (SELECT count(*)::int FROM loan_items n WHERE n.loan_id = l.id) AS loan_book_count,
   b.rfid_uid, b.title, b.author, b.isbn, b.cover_image_url`;
 
 export const loansRepository = {
@@ -57,6 +62,55 @@ export const loansRepository = {
     );
 
     return rows.map(toLoanedBook);
+  },
+
+  // Data buku (tanpa kunci) untuk verifikasi visual sebelum transaksi dibuka.
+  async findBooksByUid(
+    uids: string[],
+  ): Promise<{ id: string; rfidUid: string; title: string; coverUrl: string }[]> {
+    const { rows } = await postgres.query(
+      `SELECT id, rfid_uid, title, cover_image_url
+       FROM books WHERE upper(rfid_uid) = ANY($1::text[])`,
+      [uids],
+    );
+
+    return rows.map(row => ({
+      id: row.id,
+      rfidUid: row.rfid_uid.toUpperCase(),
+      title: row.title,
+      coverUrl: row.cover_image_url,
+    }));
+  },
+
+  // Satu foto = satu transaksi; foto yang sudah jadi bukti tidak boleh dipakai lagi.
+  async isPhotoUsed(photoPath: string): Promise<boolean> {
+    const { rowCount } = await postgres.query(
+      `SELECT 1 FROM loans WHERE photo_path = $1
+       UNION ALL
+       SELECT 1 FROM returns WHERE photo_path = $1`,
+      [photoPath],
+    );
+
+    return (rowCount ?? 0) > 0;
+  },
+
+  async saveConditionChecks(returnId: string, checks: ConditionResult[], db: Db): Promise<void> {
+    for (const check of checks) {
+      await db.query(
+        `INSERT INTO return_condition_checks
+           (return_id, loan_item_id, status, ssim_score, difference_count, evidence_path, note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          returnId,
+          check.loanItemId,
+          check.status,
+          check.ssim,
+          check.differenceCount,
+          check.evidencePath,
+          check.note,
+        ],
+      );
+    }
   },
 
   async countActiveByStudent(studentId: string, db: Db): Promise<number> {

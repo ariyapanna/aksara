@@ -1,3 +1,5 @@
+import type { ConditionResult } from '../vision/vision.types';
+
 export interface LoanedBook {
   loanItemId: string;
   bookId: string;
@@ -10,6 +12,9 @@ export interface LoanedBook {
   loanedAt: string;
   dueAt: string;
   overdue: boolean;
+  // Foto saat peminjaman (pembanding kondisi) dan jumlah buku pada transaksi itu.
+  loanPhotoPath: string | null;
+  loanBookCount: number;
 }
 
 // Status pinjaman mahasiswa; dipakai saat QR di-scan.
@@ -35,6 +40,10 @@ export interface ReturnResult {
   returnedAt: string;
   photoPath: string | null;
   books: LoanedBook[];
+  // Perbandingan kondisi tiap buku dengan foto saat dipinjam (kosong bila verifikasi dimatikan).
+  conditionChecks: ConditionResult[];
+  // true bila ada buku dengan perbedaan visual yang perlu dicek pustakawan.
+  needsReview: boolean;
 }
 
 export interface ReturnCheckItem extends LoanedBook {

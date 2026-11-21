@@ -97,7 +97,7 @@ class RfidService {
       return { received: true, registered: true };
     }
 
-    const activeBook = this.toActiveBook(book, event.timestamp);
+    const activeBook = this.toActiveBook(book, event.readerId, event.timestamp);
     this.activeBooks.set(uid, activeBook);
     eventBus.publish('book_added', activeBook);
 
@@ -126,7 +126,7 @@ class RfidService {
     return { received: true, registered };
   }
 
-  private toActiveBook(book: Book, timestamp?: string): ActiveBook {
+  private toActiveBook(book: Book, readerId: string, timestamp?: string): ActiveBook {
     return {
       uid: book.rfidUid.toUpperCase(),
       copyId: book.id,
@@ -135,6 +135,7 @@ class RfidService {
       isbn: book.isbn,
       coverUrl: book.coverUrl,
       isBorrowed: book.isBorrowed,
+      readerId,
       detectedAt: timestamp ?? new Date().toISOString(),
     };
   }
