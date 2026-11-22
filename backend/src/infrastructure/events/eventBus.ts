@@ -25,6 +25,8 @@ class EventBus {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    // Agar nginx (reverse proxy) tidak menahan event dalam buffer.
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
     if (initial) {

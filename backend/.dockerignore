@@ -1,0 +1,17 @@
+# Jangan pernah masuk ke image: rahasia dan data runtime
+.env
+.env.*
+!.env.example
+uploads
+cache
+
+# Dibangun ulang di dalam image
+node_modules
+dist
+
+.git
+.gitignore
+*.md
+docker-compose.yml
+Dockerfile
+.dockerignore

@@ -1,0 +1,59 @@
+# Aksara backend + PostgreSQL (pgvector).
+#
+#   1. cp .env.example .env   lalu isi minimal: DEVICE_API_KEY, DB_PASSWORD
+#      (DB_HOST dan DATABASE_URL di bawah ini diatur otomatis oleh compose.)
+#   2. docker compose up -d --build
+#   3. Cek:  curl http://localhost:3000/health
+#
+# Migrasi database dijalankan otomatis tiap kontainer start (MIGRATE_ON_START).
+# Berikan nilai DEVICE_API_KEY yang sama kepada perangkat (header `x-device-key`).
+#
+# Memakai PostgreSQL sendiri? Hapus service `db` beserta `depends_on`, lalu isi DB_HOST,
+# DB_PORT, DB_USER, DB_PASSWORD, DB_NAME di .env. Database itu wajib memiliki ekstensi
+# pgvector (>= 0.7, untuk tipe halfvec).
+
+name: aksara
+
+services:
+  backend:
+    build: .
+    image: aksara-backend:latest
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: 3000
+      # Dalam compose, database selalu dijangkau lewat nama service.
+      DB_HOST: db
+      DB_PORT: 5432
+      # Dikosongkan agar entrypoint menyusunnya dari DB_* (nilai dari .env diabaikan).
+      DATABASE_URL: ""
+      # Wajib diisi: tanpa kunci, siapa pun bisa memalsukan event RFID dan foto kamera.
+      DEVICE_API_KEY: ${DEVICE_API_KEY:?isi DEVICE_API_KEY di file .env}
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    volumes:
+      # Foto bukti (uploads) dan cache sampul buku.
+      - aksara-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?isi DB_PASSWORD di file .env}
+      POSTGRES_DB: ${DB_NAME:-aksara}
+    volumes:
+      - aksara-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  aksara-data:
+  aksara-db:
